@@ -31,8 +31,11 @@ export function VideoTile({
   pttActive = false,
 }: VideoTileProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
   const [localVolume, setLocalVolume] = useState(1);
   const [localMuted, setLocalMuted] = useState(false);
+  const [audioBlocked, setAudioBlocked] = useState(false);
+  const [trackVersion, setTrackVersion] = useState(0);
 
   const effectiveMicLive = isLocal
     ? (participant.movieModeMic ? pttActive : participant.micEnabled) && !participant.mutedByHost
@@ -46,6 +49,28 @@ export function VideoTile({
       stream.getVideoTracks().some((t) => t.readyState === 'live' && t.enabled),
   );
 
+  // Re-check when remote tracks change or unmute
+  useEffect(() => {
+    if (!stream) return;
+    const bump = () => setTrackVersion((v) => v + 1);
+    stream.addEventListener('addtrack', bump);
+    stream.addEventListener('removetrack', bump);
+    const tracks = stream.getTracks();
+    tracks.forEach((t) => {
+      t.addEventListener('unmute', bump);
+      t.addEventListener('ended', bump);
+    });
+    return () => {
+      stream.removeEventListener('addtrack', bump);
+      stream.removeEventListener('removetrack', bump);
+      tracks.forEach((t) => {
+        t.removeEventListener('unmute', bump);
+        t.removeEventListener('ended', bump);
+      });
+    };
+  }, [stream]);
+
+  // Video element stays muted so browser autoplay NEVER freezes remote video black
   useEffect(() => {
     const el = videoRef.current;
     if (!el) return;
@@ -53,18 +78,55 @@ export function VideoTile({
       if (el.srcObject !== stream) {
         el.srcObject = stream;
       }
+      el.muted = true;
       el.play().catch(() => {});
     } else {
       el.srcObject = null;
     }
-  }, [stream, hasLiveVideoTrack]);
+  }, [stream, hasLiveVideoTrack, trackVersion]);
 
+  // Dedicated <audio> element for remote peer audio with autoplay-unlock fallback
   useEffect(() => {
-    const el = videoRef.current;
+    const el = audioRef.current;
     if (!el || isLocal) return;
+
+    if (!stream) {
+      el.srcObject = null;
+      return;
+    }
+
+    if (el.srcObject !== stream) {
+      el.srcObject = stream;
+    }
     el.muted = localMuted;
     el.volume = localMuted ? 0 : localVolume;
-  }, [isLocal, localMuted, localVolume]);
+
+    if (!localMuted) {
+      el.play()
+        .then(() => setAudioBlocked(false))
+        .catch(() => setAudioBlocked(true));
+    }
+  }, [stream, isLocal, localMuted, localVolume, trackVersion]);
+
+  // Auto-retry audio playback on next user gesture if autoplay was blocked
+  useEffect(() => {
+    if (!audioBlocked || isLocal) return;
+    const unlock = () => {
+      const el = audioRef.current;
+      if (!el) return;
+      el.muted = localMuted;
+      el.volume = localMuted ? 0 : localVolume;
+      el.play()
+        .then(() => setAudioBlocked(false))
+        .catch(() => {});
+    };
+    window.addEventListener('pointerdown', unlock, { once: true });
+    window.addEventListener('keydown', unlock, { once: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, [audioBlocked, isLocal, localMuted, localVolume]);
 
   return (
     <div
@@ -78,17 +140,19 @@ export function VideoTile({
             : 'border-[#27272a]'
       }`}
     >
-      {/* Always keep <video> mounted when stream exists so remote audio continues playing even when cam is off */}
       {stream && (
-        <video
-          ref={videoRef}
-          autoPlay
-          playsInline
-          muted={isLocal || localMuted}
-          className={`h-full w-full object-cover ${isLocal ? '-scale-x-100' : ''} ${
-            hasLiveVideoTrack ? 'opacity-100' : 'opacity-0 pointer-events-none absolute inset-0'
-          }`}
-        />
+        <>
+          <video
+            ref={videoRef}
+            autoPlay
+            playsInline
+            muted
+            className={`h-full w-full object-cover ${isLocal ? '-scale-x-100' : ''} ${
+              hasLiveVideoTrack ? 'opacity-100' : 'opacity-0 pointer-events-none absolute inset-0'
+            }`}
+          />
+          {!isLocal && <audio ref={audioRef} autoPlay playsInline className="hidden" />}
+        </>
       )}
 
       {/* Avatar Fallback when camera is off */}
@@ -133,6 +197,26 @@ export function VideoTile({
         )}
       </div>
 
+      {/* Tap-to-unmute badge if browser blocked autoplay audio */}
+      {!isLocal && audioBlocked && !localMuted && (
+        <button
+          type="button"
+          onClick={() => {
+            const el = audioRef.current;
+            if (!el) return;
+            el.muted = false;
+            el.volume = localVolume;
+            el.play()
+              .then(() => setAudioBlocked(false))
+              .catch(() => {});
+          }}
+          className="absolute top-8 left-1/2 -translate-x-1/2 z-10 inline-flex items-center gap-1 rounded-full bg-amber-500 px-2.5 py-1 text-[10px] font-bold text-black shadow-lg hover:bg-amber-400 cursor-pointer"
+        >
+          <Volume2 className="h-3 w-3" />
+          <span>Tap to hear</span>
+        </button>
+      )}
+
       {/* Bottom Name & Mic/Cam Status */}
       <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-gradient-to-t from-black/90 via-black/50 to-transparent px-2.5 py-2">
         <div className="flex min-w-0 items-center gap-1.5">
@@ -143,9 +227,7 @@ export function VideoTile({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {!participant.camEnabled && (
-            <VideoOff className="h-3.5 w-3.5 text-zinc-400" />
-          )}
+          {!participant.camEnabled && <VideoOff className="h-3.5 w-3.5 text-zinc-400" />}
           {participant.movieModeMic && !(isLocal && pttActive) ? (
             <span
               title="Movie-mode mic (Push-to-Talk)"

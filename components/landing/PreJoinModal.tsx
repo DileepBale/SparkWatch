@@ -276,8 +276,8 @@ export function PreJoinModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-md">
-      <div className="w-full max-w-2xl overflow-hidden rounded-2xl border border-[#27272a] bg-[#18181b] shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 sm:p-4 backdrop-blur-md">
+      <div className="w-full max-w-2xl max-h-[94vh] overflow-y-auto rounded-2xl border border-[#27272a] bg-[#18181b] shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[#27272a] px-6 py-4">
           <div>
@@ -325,9 +325,9 @@ export function PreJoinModal({
                     className="h-full w-full -scale-x-100 object-cover"
                   />
                 ) : (
-                  <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-zinc-900 to-[#09090b]">
-                    <span className="text-6xl select-none">{avatar}</span>
-                    <span className="text-xs font-medium text-zinc-400">
+                  <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 px-4 pt-8 pb-12 bg-gradient-to-br from-zinc-900 to-[#09090b]">
+                    <span className="text-5xl sm:text-6xl select-none">{avatar}</span>
+                    <span className="text-[11px] sm:text-xs font-medium text-zinc-400 text-center">
                       {isCheckingDevices ? 'Checking camera…' : 'Camera is off · Avatar mode'}
                     </span>
                   </div>
@@ -364,11 +364,11 @@ export function PreJoinModal({
                 </div>
 
                 {/* Bottom Overlay Controls */}
-                <div className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-2.5">
+                <div className="absolute bottom-2.5 left-1/2 flex -translate-x-1/2 items-center gap-2">
                   <button
                     type="button"
                     onClick={handleToggleCamera}
-                    className={`flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-semibold shadow-lg transition cursor-pointer ${
+                    className={`flex items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-semibold shadow-lg transition cursor-pointer ${
                       camEnabled
                         ? 'bg-zinc-800/90 text-white hover:bg-zinc-700 border border-zinc-700'
                         : 'bg-rose-600 text-white hover:bg-rose-500'
@@ -376,12 +376,12 @@ export function PreJoinModal({
                   >
                     {camEnabled ? (
                       <>
-                        <Video className="h-4 w-4" />
+                        <Video className="h-3.5 w-3.5" />
                         <span>Cam On</span>
                       </>
                     ) : (
                       <>
-                        <VideoOff className="h-4 w-4" />
+                        <VideoOff className="h-3.5 w-3.5" />
                         <span>Cam Off</span>
                       </>
                     )}
@@ -390,7 +390,7 @@ export function PreJoinModal({
                   <button
                     type="button"
                     onClick={handleToggleMic}
-                    className={`flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-semibold shadow-lg transition cursor-pointer ${
+                    className={`flex items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-semibold shadow-lg transition cursor-pointer ${
                       micEnabled && !movieModeMic
                         ? 'bg-zinc-800/90 text-white hover:bg-zinc-700 border border-zinc-700'
                         : 'bg-rose-600 text-white hover:bg-rose-500'
@@ -398,12 +398,12 @@ export function PreJoinModal({
                   >
                     {micEnabled && !movieModeMic ? (
                       <>
-                        <Mic className="h-4 w-4" />
+                        <Mic className="h-3.5 w-3.5" />
                         <span>Mic On</span>
                       </>
                     ) : (
                       <>
-                        <MicOff className="h-4 w-4" />
+                        <MicOff className="h-3.5 w-3.5" />
                         <span>{movieModeMic ? 'PTT Muted' : 'Mic Muted'}</span>
                       </>
                     )}
@@ -451,6 +451,8 @@ export function PreJoinModal({
                       <button
                         key={emo}
                         type="button"
+                        aria-label={`Select avatar ${emo}`}
+                        aria-pressed={avatar === emo}
                         onClick={() => setAvatar(emo)}
                         className={`flex h-9 items-center justify-center rounded-lg text-xl transition cursor-pointer ${
                           avatar === emo

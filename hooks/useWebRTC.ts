@@ -23,10 +23,32 @@ const AUDIO_CONSTRAINTS: MediaTrackConstraints = {
 const PEER_CONFIG = {
   debug: 0,
   config: {
+    iceCandidatePoolSize: 4,
     iceServers: [
       { urls: 'stun:stun.l.google.com:19302' },
       { urls: 'stun:stun1.l.google.com:19302' },
       { urls: 'stun:global.stun.twilio.com:3478' },
+      { urls: 'stun:stun.relay.metered.ca:80' },
+      {
+        urls: 'turn:global.relay.metered.ca:80',
+        username: 'openrelayproject',
+        credential: 'openrelayproject',
+      },
+      {
+        urls: 'turn:global.relay.metered.ca:80?transport=tcp',
+        username: 'openrelayproject',
+        credential: 'openrelayproject',
+      },
+      {
+        urls: 'turn:global.relay.metered.ca:443',
+        username: 'openrelayproject',
+        credential: 'openrelayproject',
+      },
+      {
+        urls: 'turns:global.relay.metered.ca:443?transport=tcp',
+        username: 'openrelayproject',
+        credential: 'openrelayproject',
+      },
     ],
   },
 };
@@ -59,6 +81,7 @@ export function useWebRTC({
   const [localScreenStream, setLocalScreenStream] = useState<MediaStream | null>(null);
   const [remoteCameraStreams, setRemoteCameraStreams] = useState<Record<string, MediaStream>>({});
   const [remoteScreenStreams, setRemoteScreenStreams] = useState<Record<string, MediaStream>>({});
+  const [remoteMovieStreams, setRemoteMovieStreams] = useState<Record<string, MediaStream>>({});
   const [connectedPeerIds, setConnectedPeerIds] = useState<string[]>([]);
 
   const peerRef = useRef<Peer | null>(null);
@@ -66,11 +89,13 @@ export function useWebRTC({
   const dataConnsRef = useRef<Map<string, DataConnection>>(new Map());
   const cameraCallsRef = useRef<Map<string, MediaConnection>>(new Map());
   const screenCallsRef = useRef<Map<string, MediaConnection>>(new Map());
+  const movieCallsRef = useRef<Map<string, MediaConnection>>(new Map());
 
   const dummyMediaRef = useRef<{ stream: MediaStream; cleanup: () => void } | null>(null);
   const cameraTrackRef = useRef<MediaStreamTrack | null>(null);
   const micTrackRef = useRef<MediaStreamTrack | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
+  const movieStreamRef = useRef<MediaStream | null>(null);
 
   const localParticipantRef = useRef<Participant>(localParticipant);
   const onMessageRef = useRef(onMessage);
@@ -113,6 +138,8 @@ export function useWebRTC({
     return new MediaStream(tracks);
   }, [getDummyMedia]);
 
+  const attachCameraCallRef = useRef<(call: MediaConnection) => void>(() => {});
+
   const syncTracksToPeerConnections = useCallback(() => {
     const dummy = getDummyMedia();
     const videoTrack =
@@ -125,18 +152,60 @@ export function useWebRTC({
         ? micTrackRef.current
         : dummy.getAudioTracks()[0] ?? null;
 
-    cameraCallsRef.current.forEach((call) => {
+    cameraCallsRef.current.forEach((call, peerId) => {
       const pc = call.peerConnection;
       if (!pc) return;
-      pc.getSenders().forEach((sender) => {
-        if (sender.track?.kind === 'video' && videoTrack) {
-          sender.replaceTrack(videoTrack).catch(() => {});
-        } else if (sender.track?.kind === 'audio' && audioTrack) {
-          sender.replaceTrack(audioTrack).catch(() => {});
+
+      let replacedVideo = false;
+      let replacedAudio = false;
+
+      const transceivers = pc.getTransceivers?.() ?? [];
+      if (transceivers.length > 0) {
+        transceivers.forEach((transceiver) => {
+          const kind = transceiver.sender.track?.kind ?? transceiver.receiver.track?.kind;
+          if (kind === 'video' && videoTrack) {
+            replacedVideo = true;
+            transceiver.sender.replaceTrack(videoTrack).catch(() => {});
+          } else if (kind === 'audio' && audioTrack) {
+            replacedAudio = true;
+            transceiver.sender.replaceTrack(audioTrack).catch(() => {});
+          }
+        });
+      } else {
+        pc.getSenders().forEach((sender) => {
+          if (sender.track?.kind === 'video' && videoTrack) {
+            replacedVideo = true;
+            sender.replaceTrack(videoTrack).catch(() => {});
+          } else if (sender.track?.kind === 'audio' && audioTrack) {
+            replacedAudio = true;
+            sender.replaceTrack(audioTrack).catch(() => {});
+          }
+        });
+      }
+
+      // If peer connection lacks a video/audio transceiver when we now have live hardware tracks, renegotiate
+      const needsVideoCall = Boolean(cameraTrackRef.current && !replacedVideo);
+      const needsAudioCall = Boolean(micTrackRef.current && !replacedAudio);
+      if ((needsVideoCall || needsAudioCall) && peerRef.current && !peerRef.current.destroyed) {
+        try {
+          call.close();
+        } catch {
+          // ignore
         }
-      });
+        cameraCallsRef.current.delete(peerId);
+        try {
+          const nextCall = peerRef.current.call(peerId, buildOutgoingStream(), {
+            metadata: { type: 'camera' },
+          });
+          if (nextCall) {
+            attachCameraCallRef.current(nextCall);
+          }
+        } catch {
+          // ignore
+        }
+      }
     });
-  }, [getDummyMedia]);
+  }, [buildOutgoingStream, getDummyMedia]);
 
   const refreshLocalPreviewStream = useCallback(() => {
     const tracks: MediaStreamTrack[] = [];
@@ -184,6 +253,15 @@ export function useWebRTC({
         }
         screenCallsRef.current.delete(peerId);
       }
+      const movCall = movieCallsRef.current.get(peerId);
+      if (movCall) {
+        try {
+          movCall.close();
+        } catch {
+          // ignore
+        }
+        movieCallsRef.current.delete(peerId);
+      }
       setRemoteCameraStreams((prev) => {
         if (!(peerId in prev)) return prev;
         const next = { ...prev };
@@ -191,6 +269,12 @@ export function useWebRTC({
         return next;
       });
       setRemoteScreenStreams((prev) => {
+        if (!(peerId in prev)) return prev;
+        const next = { ...prev };
+        delete next[peerId];
+        return next;
+      });
+      setRemoteMovieStreams((prev) => {
         if (!(peerId in prev)) return prev;
         const next = { ...prev };
         delete next[peerId];
@@ -214,6 +298,19 @@ export function useWebRTC({
       }
       cameraCallsRef.current.set(call.peer, call);
 
+      const pc = call.peerConnection;
+      if (pc) {
+        pc.addEventListener('iceconnectionstatechange', () => {
+          if (pc.iceConnectionState === 'failed' && typeof pc.restartIce === 'function') {
+            try {
+              pc.restartIce();
+            } catch {
+              // ignore
+            }
+          }
+        });
+      }
+
       call.on('stream', (remoteStream) => {
         setRemoteCameraStreams((prev) => ({
           ...prev,
@@ -222,6 +319,9 @@ export function useWebRTC({
       });
 
       call.on('close', () => {
+        if (cameraCallsRef.current.get(call.peer) === call) {
+          cameraCallsRef.current.delete(call.peer);
+        }
         setRemoteCameraStreams((prev) => {
           if (!(call.peer in prev)) return prev;
           const next = { ...prev };
@@ -231,11 +331,17 @@ export function useWebRTC({
       });
 
       call.on('error', () => {
-        // handled by close / data connection cleanup
+        if (cameraCallsRef.current.get(call.peer) === call) {
+          cameraCallsRef.current.delete(call.peer);
+        }
       });
     },
     [],
   );
+
+  useEffect(() => {
+    attachCameraCallRef.current = attachCameraCall;
+  }, [attachCameraCall]);
 
   const attachScreenCall = useCallback((call: MediaConnection) => {
     const existing = screenCallsRef.current.get(call.peer);
@@ -256,12 +362,58 @@ export function useWebRTC({
     });
 
     call.on('close', () => {
+      if (screenCallsRef.current.get(call.peer) === call) {
+        screenCallsRef.current.delete(call.peer);
+      }
       setRemoteScreenStreams((prev) => {
         if (!(call.peer in prev)) return prev;
         const next = { ...prev };
         delete next[call.peer];
         return next;
       });
+    });
+
+    call.on('error', () => {
+      if (screenCallsRef.current.get(call.peer) === call) {
+        screenCallsRef.current.delete(call.peer);
+      }
+    });
+  }, []);
+
+  const attachMovieCall = useCallback((call: MediaConnection) => {
+    const existing = movieCallsRef.current.get(call.peer);
+    if (existing && existing !== call) {
+      try {
+        existing.close();
+      } catch {
+        // ignore
+      }
+    }
+    movieCallsRef.current.set(call.peer, call);
+
+    call.on('stream', (remoteStream) => {
+      setRemoteMovieStreams((prev) => ({
+        ...prev,
+        [call.peer]: remoteStream,
+      }));
+    });
+
+    call.on('close', () => {
+      if (movieCallsRef.current.get(call.peer) === call) {
+        movieCallsRef.current.delete(call.peer);
+      }
+      setRemoteMovieStreams((prev) => {
+        if (!(call.peer in prev)) return prev;
+        const next = { ...prev };
+        delete next[call.peer];
+        return next;
+      });
+    });
+
+    call.on('error', () => {
+      if (movieCallsRef.current.get(call.peer) === call) {
+        movieCallsRef.current.delete(call.peer);
+      }
     });
   }, []);
 
@@ -325,6 +477,27 @@ export function useWebRTC({
             // ignore
           }
         }
+
+        // If we are currently streaming a movie file, also push movie stream to the newcomer
+        if (movieStreamRef.current && peerRef.current && !peerRef.current.destroyed) {
+          try {
+            const movCall = peerRef.current.call(conn.peer, movieStreamRef.current, {
+              metadata: { type: 'movie' },
+            });
+            if (movCall) {
+              attachMovieCall(movCall);
+            }
+          } catch {
+            // ignore
+          }
+        }
+
+        // Fallback safety: if no camera/audio call is established within 2.5s, initiate one
+        window.setTimeout(() => {
+          if (!isDestroyedRef.current && dataConnsRef.current.has(conn.peer) && !cameraCallsRef.current.has(conn.peer)) {
+            callPeerCamera(conn.peer);
+          }
+        }, 2500);
       };
 
       if (conn.open) {
@@ -362,7 +535,7 @@ export function useWebRTC({
         removePeerConnection(conn.peer);
       });
     },
-    [attachScreenCall, callPeerCamera, removePeerConnection, syncConnectedIds],
+    [attachMovieCall, attachScreenCall, callPeerCamera, removePeerConnection, syncConnectedIds],
   );
 
   useEffect(() => {
@@ -374,11 +547,13 @@ export function useWebRTC({
     let cancelled = false;
     let activePeer: Peer | null = null;
     let retryTimer: number | null = null;
+    let watchdogTimer: number | null = null;
     isDestroyedRef.current = false;
     let retryCount = 0;
     const dataConns = dataConnsRef.current;
     const cameraCalls = cameraCallsRef.current;
     const screenCalls = screenCallsRef.current;
+    const movieCalls = movieCallsRef.current;
 
     const initPeer = async () => {
       if (cancelled) return;
@@ -397,6 +572,23 @@ export function useWebRTC({
         activePeer = peer;
         peerRef.current = peer;
 
+        let pendingHostConn: DataConnection | null = null;
+
+        const connectToHost = () => {
+          if (cancelled || !activePeer || activePeer.destroyed || isHost) return;
+          if (dataConns.has(hostPeerId)) return;
+          if (pendingHostConn && !pendingHostConn.open) {
+            try {
+              pendingHostConn.close();
+            } catch {
+              // ignore
+            }
+          }
+          const conn = activePeer.connect(hostPeerId, { reliable: true });
+          pendingHostConn = conn;
+          attachDataConnection(conn);
+        };
+
         peer.on('open', (assignedId) => {
           if (cancelled) {
             peer.destroy();
@@ -411,8 +603,18 @@ export function useWebRTC({
             setConnectionStatus('solo');
           } else {
             setConnectionStatus('connecting');
-            const conn = peer.connect(hostPeerId, { reliable: true });
-            attachDataConnection(conn);
+            connectToHost();
+            if (watchdogTimer !== null) window.clearInterval(watchdogTimer);
+            watchdogTimer = window.setInterval(() => {
+              if (cancelled || dataConns.has(hostPeerId)) {
+                if (watchdogTimer !== null) {
+                  window.clearInterval(watchdogTimer);
+                  watchdogTimer = null;
+                }
+                return;
+              }
+              connectToHost();
+            }, 4500);
           }
         });
 
@@ -427,6 +629,9 @@ export function useWebRTC({
           if (kind === 'screen') {
             call.answer();
             attachScreenCall(call);
+          } else if (kind === 'movie') {
+            call.answer();
+            attachMovieCall(call);
           } else {
             call.answer(buildOutgoingStream());
             attachCameraCall(call);
@@ -474,6 +679,38 @@ export function useWebRTC({
             return;
           }
 
+          const isTransientNetworkError =
+            errType === 'network' ||
+            errType === 'server-error' ||
+            errType === 'socket-error' ||
+            errType === 'socket-closed' ||
+            (err.message && err.message.toLowerCase().includes('lost connection to server'));
+
+          if (isTransientNetworkError && retryCount < 4) {
+            retryCount += 1;
+            setConnectionStatus('connecting');
+            setConnectionError(null);
+            if (retryTimer !== null) {
+              window.clearTimeout(retryTimer);
+            }
+            retryTimer = window.setTimeout(() => {
+              if (cancelled) return;
+              if (activePeer && !activePeer.destroyed && activePeer.disconnected) {
+                try {
+                  activePeer.reconnect();
+                  return;
+                } catch {
+                  // fall through to re-init
+                }
+              }
+              if (activePeer && !activePeer.destroyed) {
+                activePeer.destroy();
+              }
+              initPeer();
+            }, 2000 * retryCount);
+            return;
+          }
+
           setConnectionError(err.message || 'PeerJS signaling error');
           setConnectionStatus('error');
         });
@@ -493,6 +730,10 @@ export function useWebRTC({
       if (retryTimer !== null) {
         window.clearTimeout(retryTimer);
         retryTimer = null;
+      }
+      if (watchdogTimer !== null) {
+        window.clearInterval(watchdogTimer);
+        watchdogTimer = null;
       }
       if (hostRetryTimerRef.current !== null) {
         window.clearTimeout(hostRetryTimerRef.current);
@@ -525,6 +766,15 @@ export function useWebRTC({
         }
       });
       screenCalls.clear();
+
+      movieCalls.forEach((call) => {
+        try {
+          call.close();
+        } catch {
+          // ignore
+        }
+      });
+      movieCalls.clear();
 
       if (cameraTrackRef.current) {
         cameraTrackRef.current.stop();
@@ -708,7 +958,8 @@ export function useWebRTC({
         const displayStream = await navigator.mediaDevices.getDisplayMedia({
           video: { frameRate: { ideal: 30 } },
           audio: true,
-        });
+          systemAudio: 'include',
+        } as DisplayMediaStreamOptions);
         if (screenStreamRef.current) {
           screenStreamRef.current.getTracks().forEach((t) => t.stop());
         }
@@ -773,6 +1024,48 @@ export function useWebRTC({
     screenCallsRef.current.clear();
   }, []);
 
+  const startMovieStream = useCallback(
+    (stream: MediaStream) => {
+      movieStreamRef.current = stream;
+      movieCallsRef.current.forEach((c) => {
+        try {
+          c.close();
+        } catch {
+          // ignore
+        }
+      });
+      movieCallsRef.current.clear();
+
+      if (peerRef.current && !peerRef.current.destroyed) {
+        dataConnsRef.current.forEach((_, peerId) => {
+          try {
+            const call = peerRef.current!.call(peerId, stream, {
+              metadata: { type: 'movie' },
+            });
+            if (call) {
+              attachMovieCall(call);
+            }
+          } catch {
+            // ignore
+          }
+        });
+      }
+    },
+    [attachMovieCall],
+  );
+
+  const stopMovieStream = useCallback(() => {
+    movieStreamRef.current = null;
+    movieCallsRef.current.forEach((c) => {
+      try {
+        c.close();
+      } catch {
+        // ignore
+      }
+    });
+    movieCallsRef.current.clear();
+  }, []);
+
   const stopAllMedia = useCallback(() => {
     if (cameraTrackRef.current) {
       cameraTrackRef.current.stop();
@@ -783,8 +1076,9 @@ export function useWebRTC({
       micTrackRef.current = null;
     }
     stopScreenShare();
+    stopMovieStream();
     setLocalStream(null);
-  }, [stopScreenShare]);
+  }, [stopMovieStream, stopScreenShare]);
 
   return {
     myPeerId,
@@ -795,6 +1089,7 @@ export function useWebRTC({
     localScreenStream,
     remoteCameraStreams,
     remoteScreenStreams,
+    remoteMovieStreams,
     connectedPeerIds,
     broadcast,
     sendToPeer,
@@ -803,6 +1098,8 @@ export function useWebRTC({
     syncMicrophoneState,
     startScreenShare,
     stopScreenShare,
+    startMovieStream,
+    stopMovieStream,
     stopAllMedia,
   };
 }

@@ -591,6 +591,7 @@ export function WatchPartyRoom({
     localScreenStream,
     remoteCameraStreams,
     remoteScreenStreams,
+    remoteMovieStreams,
     broadcast,
     sendToPeer,
     disconnectPeer,
@@ -598,6 +599,8 @@ export function WatchPartyRoom({
     syncMicrophoneState,
     startScreenShare,
     stopScreenShare,
+    startMovieStream,
+    stopMovieStream,
     stopAllMedia,
   } = useWebRTC({
     roomCode,
@@ -987,9 +990,9 @@ export function WatchPartyRoom({
   ];
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-[#09090b] text-zinc-100">
+    <div className="flex min-h-screen lg:h-screen flex-col lg:overflow-hidden bg-[#09090b] text-zinc-100">
       {/* Top Header Bar */}
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[#27272a] bg-[#18181b]/95 px-4 py-2.5">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[#27272a] bg-[#18181b]/95 px-3 py-2.5 sm:px-4">
         <div className="flex min-w-0 items-center gap-3">
           <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-violet-600 to-rose-500 text-white">
             <Film className="h-4 w-4" />
@@ -1065,12 +1068,15 @@ export function WatchPartyRoom({
           {/* Movie-Mode Mic (Push-to-Talk) Status & Hold Button */}
           <button
             type="button"
+            aria-label="Movie-mode mic toggle"
+            aria-pressed={movieModeMic}
             onClick={handleToggleMovieModeMic}
-            onMouseDown={() => movieModeMic && !mutedByHost && setPttPressed(true)}
-            onMouseUp={() => setPttPressed(false)}
-            onMouseLeave={() => setPttPressed(false)}
+            onPointerDown={() => movieModeMic && !mutedByHost && setPttPressed(true)}
+            onPointerUp={() => setPttPressed(false)}
+            onPointerCancel={() => setPttPressed(false)}
+            onPointerLeave={() => setPttPressed(false)}
             title="Movie-Mode Mic: keep muted & hold Spacebar to talk"
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition touch-none select-none cursor-pointer ${
               movieModeMic
                 ? pttPressed
                   ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200 ring-2 ring-emerald-400/40'
@@ -1097,6 +1103,8 @@ export function WatchPartyRoom({
           {/* Pop-out Faces */}
           <button
             type="button"
+            aria-label="Pop-out faces"
+            aria-pressed={popOutOpen}
             onClick={() => setPopOutOpen((o) => !o)}
             className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
               popOutOpen
@@ -1135,9 +1143,9 @@ export function WatchPartyRoom({
       </header>
 
       {/* Main Content Area */}
-      <div className="flex flex-1 min-h-0 overflow-hidden">
+      <div className="flex flex-1 min-h-0 flex-col lg:flex-row lg:overflow-hidden">
         {/* Left / Center Stage */}
-        <main className="relative flex flex-1 min-w-0 flex-col gap-3 overflow-y-auto p-4">
+        <main className="relative flex flex-1 min-w-0 flex-col gap-3 p-3 sm:p-4 lg:overflow-y-auto">
           {/* Permission / Signaling Notices */}
           {(mediaPermissionError || connectionError) && (
             <div className="flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-200">
@@ -1203,15 +1211,38 @@ export function WatchPartyRoom({
             </div>
 
             {movieModeMic && (
-              <div className="text-[11px] text-amber-300">
-                Hold <kbd className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono">Space</kbd> to
-                talk
+              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200">
+                <span>
+                  Mic muted (Movie Mode) — hold{' '}
+                  <kbd className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono">Space</kbd> or press
+                </span>
+                <button
+                  type="button"
+                  onPointerDown={() => !mutedByHost && setPttPressed(true)}
+                  onPointerUp={() => setPttPressed(false)}
+                  onPointerCancel={() => setPttPressed(false)}
+                  onPointerLeave={() => setPttPressed(false)}
+                  className={`rounded-md px-2.5 py-1 text-[10px] font-bold touch-none select-none cursor-pointer ${
+                    pttPressed
+                      ? 'bg-emerald-400 text-black'
+                      : 'bg-zinc-800 text-white hover:bg-zinc-700'
+                  }`}
+                >
+                  {pttPressed ? 'Talking…' : 'Hold to Talk'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleMic}
+                  className="rounded-md bg-amber-500 px-2 py-1 text-[10px] font-bold text-black hover:bg-amber-400 cursor-pointer"
+                >
+                  Always-On Mic
+                </button>
               </div>
             )}
           </div>
 
           {/* Stage View: Focus Video Call Grid OR Active Watch Mode */}
-          <div className="relative flex-1 min-h-[320px]">
+          <div className="relative flex-1 min-h-0 overflow-y-auto">
             {layoutMode === 'focus' ? (
               <div className="h-full rounded-2xl border border-[#27272a] bg-[#18181b]/70 p-4 overflow-y-auto">
                 <VideoCallGrid
@@ -1256,9 +1287,18 @@ export function WatchPartyRoom({
                   <VideoFileSyncMode
                     videoFile={videoFile}
                     canControlPlayback={canControlPlayback}
+                    remoteMovieStreams={remoteMovieStreams}
                     onUpdateVideoFile={(next) => {
                       setVideoFile(next);
                       broadcast({ type: 'file-sync', videoFile: next });
+                    }}
+                    onStartMovieStream={startMovieStream}
+                    onStopMovieStream={stopMovieStream}
+                    onSwitchToScreenShare={() => {
+                      setWatchMode('screen');
+                      if (canControlPlayback) {
+                        broadcast({ type: 'watch-mode', mode: 'screen' });
+                      }
                     }}
                   />
                 )}
@@ -1306,7 +1346,7 @@ export function WatchPartyRoom({
 
         {/* Right Collapsible Sidebar */}
         {sidebarOpen && (
-          <aside className="flex w-full max-w-[360px] shrink-0 flex-col gap-3 border-l border-[#27272a] bg-[#18181b]/95 p-3">
+          <aside className="flex w-full lg:w-[360px] lg:max-w-[360px] shrink-0 flex-col gap-3 border-t lg:border-t-0 lg:border-l border-[#27272a] bg-[#18181b]/95 p-3 min-h-[420px] lg:min-h-0">
             {layoutMode === 'cinema' && (
               <VideoCallGrid
                 participants={allParticipants}

@@ -495,7 +495,9 @@ export function SidebarTabs({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <h5 className="text-xs font-bold text-white">{poll.question}</h5>
-                    <span className="text-[10px] text-zinc-500">{totalVotes} votes</span>
+                    <span className="text-[10px] text-zinc-500">
+                      {totalVotes} {totalVotes === 1 ? 'vote' : 'votes'}
+                    </span>
                   </div>
                   <div className="space-y-1.5">
                     {poll.options.map((opt) => {

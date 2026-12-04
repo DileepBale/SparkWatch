@@ -98,7 +98,7 @@ export function AnyOttMode({
       </div>
 
       {/* Center Shared Master Clock */}
-      <div className="my-8 flex flex-col items-center text-center">
+      <div className="my-4 flex flex-col items-center text-center">
         <span className="text-[11px] font-semibold uppercase tracking-[0.2em] text-zinc-500">
           Shared Master Party Clock
         </span>

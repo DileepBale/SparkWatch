@@ -29,7 +29,7 @@ export function PlaybackDock({
   const [dropdownOpen, setDropdownOpen] = useState(false);
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#27272a] bg-[#18181b]/95 px-4 py-3">
+    <div className="shrink-0 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#27272a] bg-[#18181b]/95 px-4 py-3">
       {/* Left: Snack Break Dropdown */}
       <div className="relative">
         {snackBreak.active ? (

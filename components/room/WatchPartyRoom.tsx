@@ -45,12 +45,13 @@ import {
 } from '@/types/party';
 import { INITIAL_SYNC_CLOCK, useSyncClock } from '@/hooks/useSyncClock';
 import { useWebRTC } from '@/hooks/useWebRTC';
+import { useVideoFileSync } from '@/hooks/useVideoFileSync';
 import { formatClock, generateShortId } from '@/lib/partyUtils';
 import { VideoCallGrid } from '@/components/video-call/VideoCallGrid';
 import { PopOutFaces } from '@/components/video-call/PopOutFaces';
 import { AnyOttMode } from '@/components/modes/AnyOttMode';
 import { YouTubeSyncMode } from '@/components/modes/YouTubeSyncMode';
-import { VideoFileSyncMode } from '@/components/modes/VideoFileSyncMode';
+import { VideoFileSync } from '@/components/modes/VideoFileSync';
 import { ScreenShareMode } from '@/components/modes/ScreenShareMode';
 import { PlaybackDock } from './PlaybackDock';
 import { SidebarTabs } from './SidebarTabs';
@@ -233,6 +234,9 @@ export function WatchPartyRoom({
   const sendToPeerRef = useRef<(peerId: string, msg: PeerDataMessage) => void>(() => {});
   const disconnectPeerRef = useRef<(peerId: string) => void>(() => {});
   const stopAllMediaRef = useRef<() => void>(() => {});
+  const videoFileSyncHandlerRef = useRef<(fromPeerId: string, msg: PeerDataMessage) => boolean>(
+    () => false,
+  );
 
   const {
     displaySeconds,
@@ -554,6 +558,10 @@ export function WatchPartyRoom({
             return { ...prev, revealed: true };
           });
           break;
+
+        default:
+          videoFileSyncHandlerRef.current(fromPeerId, msg);
+          break;
       }
     },
     [
@@ -591,7 +599,7 @@ export function WatchPartyRoom({
     localScreenStream,
     remoteCameraStreams,
     remoteScreenStreams,
-    remoteMovieStreams,
+    connectedPeerIds,
     broadcast,
     sendToPeer,
     disconnectPeer,
@@ -599,8 +607,6 @@ export function WatchPartyRoom({
     syncMicrophoneState,
     startScreenShare,
     stopScreenShare,
-    startMovieStream,
-    stopMovieStream,
     stopAllMedia,
   } = useWebRTC({
     roomCode,
@@ -611,6 +617,25 @@ export function WatchPartyRoom({
     onPeerDisconnected: handlePeerDisconnected,
     onPeerIdAssigned: (id) => setAssignedPeerId(id),
   });
+
+  const hostParticipantId = useMemo(() => {
+    const found = allParticipants.find((p) => p.isHost);
+    return found?.id || `wp-${roomCode.toUpperCase()}-host`;
+  }, [allParticipants, roomCode]);
+
+  const videoFileSync = useVideoFileSync({
+    localPeerId: localParticipant.id,
+    hostPeerId: hostParticipantId,
+    isHost,
+    canControlPlayback,
+    connectedPeerIds,
+    broadcast,
+    sendToPeer,
+  });
+
+  useEffect(() => {
+    videoFileSyncHandlerRef.current = videoFileSync.handleSyncMessage;
+  }, [videoFileSync.handleSyncMessage]);
 
   useEffect(() => {
     broadcastRef.current = broadcast;
@@ -785,10 +810,8 @@ export function WatchPartyRoom({
       setYoutube(nextYt);
       broadcast({ type: 'youtube-sync', youtube: nextYt });
     }
-    if (watchMode === 'file' && videoFile.isPlaying) {
-      const nextFile = { ...videoFile, isPlaying: false, updatedAtMs: Date.now() };
-      setVideoFile(nextFile);
-      broadcast({ type: 'file-sync', videoFile: nextFile });
+    if (watchMode === 'file' && videoFileSync.videoRef.current && !videoFileSync.videoRef.current.paused) {
+      videoFileSync.videoRef.current.pause();
     }
 
     const durationSec = preset.minutes * 60;
@@ -1284,22 +1307,34 @@ export function WatchPartyRoom({
                 )}
 
                 {watchMode === 'file' && (
-                  <VideoFileSyncMode
-                    videoFile={videoFile}
+                  <VideoFileSync
+                    videoRef={videoFileSync.videoRef}
+                    objectUrl={videoFileSync.objectUrl}
+                    fileName={videoFileSync.fileName}
+                    fileHash={videoFileSync.fileHash}
+                    fileDuration={videoFileSync.fileDuration}
+                    isHashing={videoFileSync.isHashing}
+                    subtitleUrl={videoFileSync.subtitleUrl}
+                    subtitleName={videoFileSync.subtitleName}
+                    participants={allParticipants}
+                    localPeerId={localParticipant.id}
+                    peerFileMeta={videoFileSync.peerFileMeta}
+                    mismatchByPeerId={videoFileSync.mismatchByPeerId}
+                    bufferingPeerIds={videoFileSync.bufferingPeerIds}
+                    syncStatusText={videoFileSync.syncStatusText}
+                    clockOffsetMs={videoFileSync.clockOffsetMs}
                     canControlPlayback={canControlPlayback}
-                    remoteMovieStreams={remoteMovieStreams}
-                    onUpdateVideoFile={(next) => {
-                      setVideoFile(next);
-                      broadcast({ type: 'file-sync', videoFile: next });
-                    }}
-                    onStartMovieStream={startMovieStream}
-                    onStopMovieStream={stopMovieStream}
-                    onSwitchToScreenShare={() => {
-                      setWatchMode('screen');
-                      if (canControlPlayback) {
-                        broadcast({ type: 'watch-mode', mode: 'screen' });
-                      }
-                    }}
+                    autoplayBlocked={videoFileSync.autoplayBlocked}
+                    onDismissAutoplayBlocked={() => videoFileSync.setAutoplayBlocked(false)}
+                    onSelectVideoFile={videoFileSync.selectVideoFile}
+                    onLoadedMetadata={videoFileSync.handleLoadedMetadata}
+                    onSelectSubtitleFile={videoFileSync.selectSubtitleFile}
+                    onClearSubtitles={videoFileSync.clearSubtitles}
+                    onPlay={videoFileSync.handleLocalPlay}
+                    onPause={videoFileSync.handleLocalPause}
+                    onSeeked={videoFileSync.handleLocalSeeked}
+                    onWaiting={videoFileSync.handleWaiting}
+                    onCanPlay={videoFileSync.handleCanPlay}
                   />
                 )}
 
@@ -1375,6 +1410,7 @@ export function WatchPartyRoom({
               hostControls={hostControls}
               polls={polls}
               prediction={prediction}
+              fileMismatchByPeerId={videoFileSync.mismatchByPeerId}
               onSendMessage={handleSendMessage}
               onUpdateHostControls={(next) => {
                 setHostControls(next);

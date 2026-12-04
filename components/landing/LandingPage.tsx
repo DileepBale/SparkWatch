@@ -120,7 +120,7 @@ export function LandingPage({
             <Film className="h-5 w-5 text-white" />
           </div>
           <span className="text-lg font-bold tracking-tight text-white">
-            Reel<span className="text-violet-400">Sync</span>
+            Spark<span className="text-violet-400">Sync</span>
           </span>
           <span className="hidden sm:inline-flex items-center gap-1 rounded-full border border-zinc-800 bg-zinc-900/80 px-2.5 py-0.5 text-[11px] font-medium text-zinc-400">
             <ShieldCheck className="h-3 w-3 text-emerald-400" />

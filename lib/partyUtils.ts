@@ -227,3 +227,73 @@ export function createDummyMediaStream(): {
     },
   };
 }
+
+const HASH_CHUNK_BYTES = 65536; // 64KB
+
+/**
+ * Computes a fast lightweight SHA-256 signature using only the first 64KB,
+ * last 64KB, and exact byte size of the file (zero full-file hashing).
+ */
+export async function computeFastFileHash(file: File): Promise<string> {
+  const headSlice = file.slice(0, Math.min(HASH_CHUNK_BYTES, file.size));
+  const tailStart = Math.max(0, file.size - HASH_CHUNK_BYTES);
+  const tailSlice = file.slice(tailStart, file.size);
+
+  const [headBuf, tailBuf] = await Promise.all([
+    headSlice.arrayBuffer(),
+    tailSlice.arrayBuffer(),
+  ]);
+
+  const headBytes = new Uint8Array(headBuf);
+  const tailBytes = new Uint8Array(tailBuf);
+  const sizeBytes = new Uint8Array(8);
+  const view = new DataView(sizeBytes.buffer);
+  view.setBigUint64(0, BigInt(file.size), false);
+
+  const combined = new Uint8Array(headBytes.length + tailBytes.length + sizeBytes.length);
+  combined.set(headBytes, 0);
+  combined.set(tailBytes, headBytes.length);
+  combined.set(sizeBytes, headBytes.length + tailBytes.length);
+
+  if (typeof crypto !== 'undefined' && crypto.subtle?.digest) {
+    const digest = await crypto.subtle.digest('SHA-256', combined);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+
+  // Fallback FNV-1a 64-bit hex if crypto.subtle is unavailable (non-HTTPS LAN)
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < combined.length; i += 1) {
+    h1 ^= combined[i];
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= combined[i] + i;
+    h2 = Math.imul(h2, 0x01000193);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0)
+    .toString(16)
+    .padStart(8, '0')}-${file.size.toString(16)}`;
+}
+
+/**
+ * Converts an SRT subtitle string (with comma milliseconds) into a WEBVTT string.
+ */
+export function convertSrtToVtt(raw: string): string {
+  const normalized = raw.replace(/\uFEFF/g, '').replace(/\r\n|\r/g, '\n').trim();
+  if (/^WEBVTT/i.test(normalized)) {
+    return normalized;
+  }
+
+  // Convert SRT timestamp lines (HH:MM:SS,mmm --> HH:MM:SS,mmm) to VTT (HH:MM:SS.mmm)
+  const converted = normalized.replace(
+    /(\d{1,2}:\d{2}:\d{2}),(\d{3})(\s*-->\s*)(\d{1,2}:\d{2}:\d{2}),(\d{3})/g,
+    (_, startTime, startMs, arrow, endTime, endMs) => {
+      const padStart = startTime.length === 7 ? `0${startTime}` : startTime;
+      const padEnd = endTime.length === 7 ? `0${endTime}` : endTime;
+      return `${padStart}.${startMs}${arrow}${padEnd}.${endMs}`;
+    },
+  );
+
+  return `WEBVTT\n\n${converted}\n`;
+}

@@ -20,6 +20,7 @@ import {
   Eye,
   Plus,
   Sparkles,
+  AlertTriangle,
 } from 'lucide-react';
 import {
   CallItPrediction,
@@ -41,6 +42,7 @@ interface SidebarTabsProps {
   hostControls: HostControlsState;
   polls: Poll[];
   prediction: CallItPrediction | null;
+  fileMismatchByPeerId?: Record<string, boolean>;
   onSendMessage: (text: string) => void;
   onUpdateHostControls: (next: HostControlsState) => void;
   onHostPeerAction: (peerId: string, action: 'mute' | 'unmute' | 'kick') => void;
@@ -101,6 +103,7 @@ export function SidebarTabs({
   hostControls,
   polls,
   prediction,
+  fileMismatchByPeerId = {},
   onSendMessage,
   onUpdateHostControls,
   onHostPeerAction,
@@ -369,6 +372,15 @@ export function SidebarTabs({
                           )}
                           {p.isReady && (
                             <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                          )}
+                          {fileMismatchByPeerId[p.id] && (
+                            <span
+                              title="Mismatched file or duration"
+                              className="inline-flex items-center gap-0.5 rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold text-amber-300 border border-amber-500/30"
+                            >
+                              <AlertTriangle className="h-2.5 w-2.5" />
+                              Mismatched file or duration
+                            </span>
                           )}
                         </div>
                         <div className="flex items-center gap-2 text-[10px] text-zinc-400 mt-0.5">

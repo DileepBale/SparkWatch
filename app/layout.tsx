@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'ReelSync — Zero-Signup Peer-to-Peer Watch Party & Video Chat',
+  title: 'SparkSync — Zero-Signup Peer-to-Peer Watch Party & Video Chat',
   description:
     'Watch together, miles apart. Free peer-to-peer watch party with built-in WebRTC video chat, Any OTT sync, YouTube sync, local file drift-sync, and screen share.',
 };

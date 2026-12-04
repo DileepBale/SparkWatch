@@ -137,6 +137,15 @@ export interface PredictionGuess {
   submittedAt: number;
 }
 
+export interface FileMetaInfo {
+  peerId: string;
+  hash: string;
+  duration: number;
+  fileName: string;
+}
+
+export type VideoCmdAction = 'PLAY' | 'PAUSE' | 'SEEK';
+
 export interface CallItPrediction {
   id: string;
   question: string;
@@ -283,4 +292,47 @@ export type PeerDataMessage =
   | {
       type: 'prediction-reveal';
       predictionId: string;
+    }
+  | {
+      type: 'FILE_META';
+      peerId: string;
+      hash: string;
+      duration: number;
+      fileName: string;
+    }
+  | {
+      type: 'SYNC_PING';
+      pingId: string;
+      t1: number;
+      senderId: string;
+    }
+  | {
+      type: 'SYNC_PONG';
+      pingId: string;
+      t1: number;
+      t2: number;
+      t3: number;
+      responderId: string;
+    }
+  | {
+      type: 'VIDEO_CMD';
+      action: VideoCmdAction;
+      videoTime: number;
+      executeAt: number;
+      senderId: string;
+    }
+  | {
+      type: 'SYNC_HEARTBEAT';
+      hostTime: number;
+      sentAt: number;
+      isPlaying: boolean;
+      senderId: string;
+    }
+  | {
+      type: 'PEER_BUFFERING';
+      peerId: string;
+    }
+  | {
+      type: 'PEER_READY';
+      peerId: string;
     };

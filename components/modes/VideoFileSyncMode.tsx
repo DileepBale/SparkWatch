@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   HardDrive,
   Upload,
@@ -14,6 +14,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { VideoFileSyncState } from '@/types/party';
+import { formatClock } from '@/lib/partyUtils';
 
 interface CapturableVideoElement extends HTMLVideoElement {
   captureStream?: (fps?: number) => MediaStream;
@@ -59,6 +60,11 @@ export function VideoFileSyncMode({
   const programmaticSeekRef = useRef<boolean>(false);
   const latestRemoteRef = useRef<VideoFileSyncState>(videoFile);
   const capturedStreamRef = useRef<MediaStream | null>(null);
+  const audioBridgeRef = useRef<{
+    ctx: AudioContext;
+    audioTrack: MediaStreamTrack | null;
+  } | null>(null);
+  const captureAddTrackCleanupRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     latestRemoteRef.current = videoFile;
@@ -70,12 +76,27 @@ export function VideoFileSyncMode({
     incomingMovieStream && incomingMovieStream.getAudioTracks().length > 0,
   );
 
+  const cleanupMovieCapture = useCallback(() => {
+    if (captureAddTrackCleanupRef.current) {
+      captureAddTrackCleanupRef.current();
+      captureAddTrackCleanupRef.current = null;
+    }
+    capturedStreamRef.current = null;
+    if (audioBridgeRef.current) {
+      if (audioBridgeRef.current.ctx.state !== 'closed') {
+        audioBridgeRef.current.ctx.close().catch(() => {});
+      }
+      audioBridgeRef.current = null;
+    }
+  }, []);
+
   // Stop movie stream on unmount if user switches mode or leaves
   useEffect(() => {
     return () => {
+      cleanupMovieCapture();
       onStopMovieStream();
     };
-  }, [onStopMovieStream]);
+  }, [cleanupMovieCapture, onStopMovieStream]);
 
   // Clean up object URL on change or unmount
   useEffect(() => {
@@ -139,12 +160,10 @@ export function VideoFileSyncMode({
     };
   }, [remoteAutoplayBlocked, incomingMovieStream, remoteMuted, remoteVolume]);
 
-  const tryCaptureAndStream = () => {
+  const tryCaptureAndStream = useCallback(() => {
     const el = videoRef.current as CapturableVideoElement | null;
     if (!el || !streamToFriends || !objectUrl) return;
 
-    // Wait until video actually has decoded frames/audio before capturing;
-    // if already captured without audio, allow re-capturing once playing.
     const existingAudioCount = capturedStreamRef.current?.getAudioTracks().length ?? 0;
     if (streamingActive && existingAudioCount > 0) return;
 
@@ -155,28 +174,77 @@ export function VideoFileSyncMode({
         setStreamAudioOk(false);
         return;
       }
-      const captured = captureFn.call(el);
-      if (captured && captured.getTracks().length > 0) {
-        const hasAudio = captured.getAudioTracks().length > 0;
-        capturedStreamRef.current = captured;
-        onStartMovieStream(captured);
-        setStreamingActive(true);
-        setStreamAudioOk(hasAudio);
+
+      const rawCaptured = captureFn.call(el);
+      if (!rawCaptured || rawCaptured.getTracks().length === 0) {
+        return;
       }
+
+      const buildAndPushStream = () => {
+        const tracks: MediaStreamTrack[] = [...rawCaptured.getVideoTracks()];
+        let audioTracks = rawCaptured.getAudioTracks();
+
+        // Fallback: bridge element audio through AudioContext if captureStream() didn't expose audio
+        if (audioTracks.length === 0 && !audioBridgeRef.current) {
+          try {
+            const AudioContextCtor =
+              window.AudioContext ||
+              (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+            if (AudioContextCtor) {
+              const ctx = new AudioContextCtor();
+              if (ctx.state === 'suspended') {
+                ctx.resume().catch(() => {});
+              }
+              const source = ctx.createMediaElementSource(el);
+              const dest = ctx.createMediaStreamDestination();
+              source.connect(ctx.destination);
+              source.connect(dest);
+              audioBridgeRef.current = {
+                ctx,
+                audioTrack: dest.stream.getAudioTracks()[0] ?? null,
+              };
+            }
+          } catch {
+            // ignore if element already connected
+          }
+        }
+
+        if (audioTracks.length === 0 && audioBridgeRef.current?.audioTrack) {
+          audioTracks = [audioBridgeRef.current.audioTrack];
+        }
+
+        tracks.push(...audioTracks);
+        const combined = new MediaStream(tracks);
+        capturedStreamRef.current = combined;
+        onStartMovieStream(combined);
+        setStreamingActive(true);
+        setStreamAudioOk(audioTracks.length > 0);
+      };
+
+      if (captureAddTrackCleanupRef.current) {
+        captureAddTrackCleanupRef.current();
+      }
+      const onAddTrack = () => buildAndPushStream();
+      rawCaptured.addEventListener('addtrack', onAddTrack);
+      captureAddTrackCleanupRef.current = () => {
+        rawCaptured.removeEventListener('addtrack', onAddTrack);
+      };
+
+      buildAndPushStream();
     } catch {
       setStreamingActive(false);
       setStreamAudioOk(false);
     }
-  };
+  }, [objectUrl, onStartMovieStream, streamToFriends, streamingActive]);
 
   const handleToggleStreamToFriends = () => {
     const next = !streamToFriends;
     setStreamToFriends(next);
     if (!next) {
+      cleanupMovieCapture();
       onStopMovieStream();
       setStreamingActive(false);
       setStreamAudioOk(null);
-      capturedStreamRef.current = null;
     } else if (objectUrl) {
       tryCaptureAndStream();
     }
@@ -189,18 +257,21 @@ export function VideoFileSyncMode({
     if (objectUrl) {
       URL.revokeObjectURL(objectUrl);
     }
+    cleanupMovieCapture();
     onStopMovieStream();
     setStreamingActive(false);
     setStreamAudioOk(null);
     setLocalAutoplayBlocked(false);
-    capturedStreamRef.current = null;
 
     const nextUrl = URL.createObjectURL(file);
     setObjectUrl(nextUrl);
     setLocalFileName(file.name);
-    setDriftStatus('Synced · 0ms');
+    setDriftStatus('Loading file…');
 
-    if (canControlPlayback) {
+    // Only initialize party clock if no active file/playback is running yet
+    const partyAlreadyActive =
+      Boolean(videoFile.fileName) && (videoFile.isPlaying || videoFile.currentTime > 0.5);
+    if (canControlPlayback && !partyAlreadyActive) {
       onUpdateVideoFile({
         fileName: file.name,
         isPlaying: false,
@@ -210,14 +281,13 @@ export function VideoFileSyncMode({
     }
   };
 
-  // Apply incoming play/pause/seek immediately when playing local copy
-  useEffect(() => {
+  const syncLocalElementToState = useCallback((state: VideoFileSyncState) => {
     const el = videoRef.current;
-    if (!el || !objectUrl) return;
+    if (!el || el.readyState < 1) return;
 
-    const expectedTime = videoFile.isPlaying
-      ? videoFile.currentTime + Math.max(0, (Date.now() - videoFile.updatedAtMs) / 1000)
-      : videoFile.currentTime;
+    const expectedTime = state.isPlaying
+      ? state.currentTime + Math.max(0, (Date.now() - state.updatedAtMs) / 1000)
+      : state.currentTime;
 
     suppressSyncUntilRef.current = Date.now() + 1400;
     if (Math.abs(el.currentTime - expectedTime) > 0.8) {
@@ -225,7 +295,7 @@ export function VideoFileSyncMode({
       el.currentTime = expectedTime;
     }
 
-    if (videoFile.isPlaying && el.paused) {
+    if (state.isPlaying && el.paused) {
       el.play()
         .then(() => setLocalAutoplayBlocked(false))
         .catch(() => {
@@ -233,10 +303,16 @@ export function VideoFileSyncMode({
           el.play().catch(() => {});
           setLocalAutoplayBlocked(true);
         });
-    } else if (!videoFile.isPlaying && !el.paused) {
+    } else if (!state.isPlaying && !el.paused) {
       el.pause();
     }
-  }, [videoFile, objectUrl]);
+  }, []);
+
+  // Apply incoming play/pause/seek immediately when playing local copy
+  useEffect(() => {
+    if (!objectUrl) return;
+    syncLocalElementToState(videoFile);
+  }, [videoFile, objectUrl, syncLocalElementToState]);
 
   // 2-second drift-sync heartbeat with micro-playbackRate nudges (0.98x / 1.02x)
   useEffect(() => {
@@ -245,7 +321,7 @@ export function VideoFileSyncMode({
     const interval = window.setInterval(() => {
       const el = videoRef.current;
       const remote = latestRemoteRef.current;
-      if (!el) return;
+      if (!el || el.readyState < 2 || el.seeking) return;
 
       if (!remote.isPlaying) {
         if (el.playbackRate !== 1) el.playbackRate = 1;
@@ -354,6 +430,20 @@ export function VideoFileSyncMode({
             </>
           ) : incomingMovieStream ? (
             <>
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold ${
+                  videoFile.isPlaying
+                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                    : 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                }`}
+              >
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    videoFile.isPlaying ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'
+                  }`}
+                />
+                {videoFile.isPlaying ? 'Live' : 'Paused'} · {formatClock(videoFile.currentTime)}
+              </span>
               <button
                 type="button"
                 onClick={() => {
@@ -434,7 +524,10 @@ export function VideoFileSyncMode({
       {incomingMovieStream && !incomingHasAudio && (
         <p className="flex items-center gap-1.5 text-xs text-amber-300">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-          <span>Host&apos;s movie stream currently has no audio track — ask them to press Play or use MP4/Tab Share.</span>
+          <span>
+            Host&apos;s movie stream currently has no audio track — ask them to press Play or use
+            MP4/Tab Share.
+          </span>
         </p>
       )}
 
@@ -449,10 +542,15 @@ export function VideoFileSyncMode({
         {objectUrl ? (
           <div className="relative h-full w-full">
             <video
+              key={objectUrl}
               ref={videoRef}
               src={objectUrl}
               controls
               playsInline
+              onLoadedMetadata={() => {
+                setDriftStatus('Synced · Ready');
+                syncLocalElementToState(latestRemoteRef.current);
+              }}
               onPlaying={() => {
                 if (streamToFriends) {
                   tryCaptureAndStream();

@@ -311,14 +311,27 @@ export function useWebRTC({
         });
       }
 
+      let cleanupTrackListener: (() => void) | null = null;
+
       call.on('stream', (remoteStream) => {
-        setRemoteCameraStreams((prev) => ({
-          ...prev,
-          [call.peer]: remoteStream,
-        }));
+        if (cleanupTrackListener) cleanupTrackListener();
+        const update = () => {
+          setRemoteCameraStreams((prev) => ({
+            ...prev,
+            [call.peer]: new MediaStream(remoteStream.getTracks()),
+          }));
+        };
+        update();
+        remoteStream.addEventListener('addtrack', update);
+        remoteStream.addEventListener('removetrack', update);
+        cleanupTrackListener = () => {
+          remoteStream.removeEventListener('addtrack', update);
+          remoteStream.removeEventListener('removetrack', update);
+        };
       });
 
       call.on('close', () => {
+        if (cleanupTrackListener) cleanupTrackListener();
         if (cameraCallsRef.current.get(call.peer) === call) {
           cameraCallsRef.current.delete(call.peer);
         }
@@ -354,14 +367,27 @@ export function useWebRTC({
     }
     screenCallsRef.current.set(call.peer, call);
 
+    let cleanupTrackListener: (() => void) | null = null;
+
     call.on('stream', (remoteStream) => {
-      setRemoteScreenStreams((prev) => ({
-        ...prev,
-        [call.peer]: remoteStream,
-      }));
+      if (cleanupTrackListener) cleanupTrackListener();
+      const update = () => {
+        setRemoteScreenStreams((prev) => ({
+          ...prev,
+          [call.peer]: new MediaStream(remoteStream.getTracks()),
+        }));
+      };
+      update();
+      remoteStream.addEventListener('addtrack', update);
+      remoteStream.addEventListener('removetrack', update);
+      cleanupTrackListener = () => {
+        remoteStream.removeEventListener('addtrack', update);
+        remoteStream.removeEventListener('removetrack', update);
+      };
     });
 
     call.on('close', () => {
+      if (cleanupTrackListener) cleanupTrackListener();
       if (screenCallsRef.current.get(call.peer) === call) {
         screenCallsRef.current.delete(call.peer);
       }
@@ -391,14 +417,27 @@ export function useWebRTC({
     }
     movieCallsRef.current.set(call.peer, call);
 
+    let cleanupTrackListener: (() => void) | null = null;
+
     call.on('stream', (remoteStream) => {
-      setRemoteMovieStreams((prev) => ({
-        ...prev,
-        [call.peer]: remoteStream,
-      }));
+      if (cleanupTrackListener) cleanupTrackListener();
+      const update = () => {
+        setRemoteMovieStreams((prev) => ({
+          ...prev,
+          [call.peer]: new MediaStream(remoteStream.getTracks()),
+        }));
+      };
+      update();
+      remoteStream.addEventListener('addtrack', update);
+      remoteStream.addEventListener('removetrack', update);
+      cleanupTrackListener = () => {
+        remoteStream.removeEventListener('addtrack', update);
+        remoteStream.removeEventListener('removetrack', update);
+      };
     });
 
     call.on('close', () => {
+      if (cleanupTrackListener) cleanupTrackListener();
       if (movieCallsRef.current.get(call.peer) === call) {
         movieCallsRef.current.delete(call.peer);
       }
